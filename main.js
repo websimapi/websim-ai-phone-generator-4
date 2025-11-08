@@ -43,7 +43,7 @@ async function generatePhone() {
     originalImageWithBlackScreen = null;
 
     // A specific, vibrant pink is used to make detection easier and more reliable.
-    const fullPrompt = `A front-facing close-up of ${userPrompt}, smartphone, with a solid bright fuchsia pink (#FF00FF) screen, on a transparent background, studio lighting, photorealistic.`;
+    const fullPrompt = `A perfectly centered, front-facing close-up of ${userPrompt}, smartphone, minimalist design. The phone has a completely flat screen with a uniform solid bright fuchsia pink (#FF00FF) color. The screen has clean, sharp edges with no reflections or glare. The entire phone is on a transparent background, with professional studio lighting, photorealistic.`;
 
     try {
         const result = await websim.imageGen({
@@ -71,6 +71,8 @@ function processImage(imageUrl) {
 
         const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
         const data = imageData.data;
+        
+        // Keep a copy of the original image data for the edge cleanup pass
         const originalImageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
         const originalData = originalImageData.data;
 
@@ -88,31 +90,49 @@ function processImage(imageUrl) {
         let screenBounds = { minX: canvas.width, minY: canvas.height, maxX: 0, maxY: 0 };
         let foundScreen = false;
 
-        for (let i = 0; i < data.length; i += 4) {
-            const currentColor = { r: data[i], g: data[i+1], b: data[i+2] };
-            const distance = colorDistance(currentColor, targetColor);
+        // Use a Flood Fill algorithm to find the contiguous screen area
+        const queue = [[centerX, centerY]];
+        const visited = new Uint8Array(canvas.width * canvas.height);
+        const startIndex = centerY * canvas.width + centerX;
+        visited[startIndex] = 1;
 
-            if (distance < colorThreshold) {
+        while (queue.length > 0) {
+            const [x, y] = queue.shift();
+            const index = (y * canvas.width + x) * 4;
+
+            const currentColor = { r: data[index], g: data[index + 1], b: data[index + 2] };
+
+            if (colorDistance(currentColor, targetColor) < colorThreshold) {
                 // Replace with black
-                data[i] = 0;
-                data[i + 1] = 0;
-                data[i + 2] = 0;
+                data[index] = 0;
+                data[index + 1] = 0;
+                data[index + 2] = 0;
                 // Keep original alpha
 
                 // Update screen bounding box
-                const x = (i / 4) % canvas.width;
-                const y = Math.floor((i / 4) / canvas.width);
                 screenBounds.minX = Math.min(screenBounds.minX, x);
                 screenBounds.minY = Math.min(screenBounds.minY, y);
                 screenBounds.maxX = Math.max(screenBounds.maxX, x);
                 screenBounds.maxY = Math.max(screenBounds.maxY, y);
                 foundScreen = true;
+
+                // Add neighbors to the queue
+                const neighbors = [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]];
+                for (const [nx, ny] of neighbors) {
+                    if (nx >= 0 && nx < canvas.width && ny >= 0 && ny < canvas.height) {
+                        const neighborIndex = ny * canvas.width + nx;
+                        if (visited[neighborIndex] === 0) {
+                            visited[neighborIndex] = 1;
+                            queue.push([nx, ny]);
+                        }
+                    }
+                }
             }
         }
         
-        // Second pass: Clean up edges around the detected screen
+        // Second pass: Clean up edges around the detected screen for anti-aliasing artifacts
         if (foundScreen) {
-            const border = 2;
+            const border = 3; // Increased border for better edge cleanup
             const startX = Math.max(0, screenBounds.minX - border);
             const endX = Math.min(canvas.width, screenBounds.maxX + border + 1);
             const startY = Math.max(0, screenBounds.minY - border);
@@ -123,7 +143,7 @@ function processImage(imageUrl) {
                     const i = (y * canvas.width + x) * 4;
                     // Check original image data for pinkish colors
                     const currentColor = { r: originalData[i], g: originalData[i+1], b: originalData[i+2] };
-                    if (colorDistance(currentColor, targetColor) < colorThreshold) {
+                    if (colorDistance(currentColor, targetColor) < colorThreshold + 20) { // Slightly more lenient threshold for edges
                         // If found, make it black in the modified data
                         data[i] = 0;
                         data[i+1] = 0;
